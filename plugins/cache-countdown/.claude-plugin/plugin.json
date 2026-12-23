@@ -1,0 +1,19 @@
+{
+  "name": "cache-countdown",
+  "version": "0.2.0",
+  "description": "Counts down the prompt-cache window, writes a handoff before it expires, warns before sending into a cold cache, continues in a new session from the handoff and keeps the cache warm on request",
+  "author": {
+    "name": "Ulrich Herzkamp"
+  },
+  "repository": "https://github.com/herzuli/cache-countdown",
+  "license": "MIT",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "coldCacheGuard": {
+      "type": "boolean",
+      "title": "Cold-cache guard",
+      "description": "Before a message goes into an expired cache, ask whether to send it here or continue in a new session from the handoff. Off: messages are sent without asking.",
+      "default": true
+    }
+  }
+}

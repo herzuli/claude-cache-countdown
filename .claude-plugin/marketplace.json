@@ -1,0 +1,15 @@
+{
+  "name": "herzuli",
+  "description": "Claude Code plugins by Ulrich Herzkamp",
+  "owner": {
+    "name": "Ulrich Herzkamp"
+  },
+  "plugins": [
+    {
+      "name": "cache-countdown",
+      "description": "Counts down the prompt-cache window, writes a handoff before it expires, warns before sending into a cold cache, continues in a new session from the handoff and keeps the cache warm on request",
+      "source": "./plugins/cache-countdown",
+      "tags": ["prompt-cache", "cost", "handoff", "desktop", "mod"]
+    }
+  ]
+}
