@@ -5,7 +5,7 @@
   "author": {
     "name": "Ulrich Herzkamp"
   },
-  "repository": "https://github.com/herzuli/cache-countdown",
+  "repository": "https://github.com/herzuli/claude-cache-countdown",
   "license": "MIT",
   "types": "./types/index.d.ts",
   "userConfig": {

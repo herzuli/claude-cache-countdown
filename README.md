@@ -36,7 +36,7 @@ the handoff's front matter, so other mods can follow the move.
 ## Install
 
 ```
-/plugin marketplace add herzuli/cache-countdown
+/plugin marketplace add herzuli/claude-cache-countdown
 /plugin install cache-countdown@herzuli
 ```
 
