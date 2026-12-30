@@ -3,6 +3,9 @@ import type { EngineInterface, Register, Timer } from 'claude-code'
 
 import type { CacheLedger, CacheWindow, KeepWarm, TitleMark } from '../types'
 
+// Everything but `now` is written with `lasts: 'transcript'`, spelled out at each
+// call as the engine requires: the value then stays with the conversation, so the
+// countdown goes on after the app restarts and the session is resumed.
 const last = atom({ plugin: 'cache-countdown', key: 'last' } as const, null)
 const now = atom({ plugin: 'cache-countdown', key: 'now' } as const, 0)
 const dismissedAt = atom({ plugin: 'cache-countdown', key: 'dismissedAt' } as const, null)
@@ -77,6 +80,9 @@ const PING_BEFORE_MS = 1 * MINUTE
 const PING_PROMPT = 'Reply with OK and nothing else.'
 // Renewals stop once they have cost this share of one full re-send.
 const KEEPWARM_BUDGET_SHARE = 0.9
+// No price measured yet: the renewal count alone caps the window. Finite, as
+// state is stored as JSON, where Infinity comes back as null.
+const UNPRICED_BUDGET_USD = Number.MAX_SAFE_INTEGER
 const DEFAULT_KEEPWARM_HOUR = 9
 
 const HANDOFF_PROMPT = [
@@ -132,7 +138,7 @@ const statusText = (w: CacheWindow | null, t: number, hasHandoff = false, kw: Ke
   return `Prompt cache: ${clock(left)} left${ttl}${saved}${warm}`
 }
 
-// Module state: starts over on a reload, which re-arms from `$.state` at session.start.
+// Module state: starts over on a reload or an app restart, which re-arms from `$.state` at session.start.
 let warnTimer: Timer | null = null
 let isBusy = false
 let isForking = false
@@ -183,18 +189,30 @@ async function applyMark($: EngineInterface, mark: TitleMark | null) {
   let original = await read($, titleOriginal)
   if (mark === null) {
     if (original !== null) await setTitle($, original)
-    await update($, titleOriginal, () => null)
-    await update($, titleMark, () => null)
+    await update($, titleOriginal, () => null, { lasts: 'transcript' })
+    await update($, titleMark, () => null, { lasts: 'transcript' })
     return
   }
   if (original === null) {
     const title = await currentTitle($)
     if (title === null) return
     original = stripMarks(title)
-    await update($, titleOriginal, () => original)
+    await update($, titleOriginal, () => original, { lasts: 'transcript' })
   }
   await setTitle($, MARKS[mark] + original)
-  await update($, titleMark, () => mark)
+  await update($, titleMark, () => mark, { lasts: 'transcript' })
+}
+
+// A mark kept from before a restart or carried into a fork may no longer be on
+// the title (renamed meanwhile, say). Forget it then, so the old title is not
+// written over the current one.
+async function forgetStaleMark($: EngineInterface) {
+  const mark = await read($, titleMark)
+  if (mark === null) return
+  const title = await currentTitle($)
+  if (title === null || title.startsWith(MARKS[mark])) return
+  await update($, titleOriginal, () => null, { lasts: 'transcript' })
+  await update($, titleMark, () => null, { lasts: 'transcript' })
 }
 
 // ---- countdown -----------------------------------------------------------
@@ -252,9 +270,9 @@ async function armNext($: EngineInterface, w: CacheWindow, t: number) {
 async function stopKeepWarm($: EngineInterface, note: string | null) {
   const kw = await read($, keepWarm)
   if (kw === null) return refresh($)
-  await update($, keepWarm, () => null)
+  await update($, keepWarm, () => null, { lasts: 'transcript' })
   if (note !== null) {
-    await update($, skipNote, () => note)
+    await update($, skipNote, () => note, { lasts: 'transcript' })
     $.ui.toast(note)
     if (await inApp($)) {
       await $.ui.notify(note, { title: 'Keep-warm stopped', key: NOTIFY_KEY }).catch(() => undefined)
@@ -273,7 +291,7 @@ async function onPing($: EngineInterface, windowAt: number, due: number) {
   if (t >= expiresAt(w) - 5_000) {
     return stopKeepWarm(
       $,
-      `Keep-warm stopped: the computer was asleep when the cache needed renewing (the timer ran ${age(t - due)} late).`,
+      `Keep-warm stopped: the computer was asleep or the app was closed when the cache needed renewing (the timer ran ${age(t - due)} late).`,
     )
   }
   if (kw.spentUsd >= kw.budgetUsd) {
@@ -292,8 +310,8 @@ async function onPing($: EngineInterface, windowAt: number, due: number) {
   }
 
   const renewed: CacheWindow = { ...w, at: t }
-  await update($, last, () => renewed)
-  await update($, keepWarm, k => (k === null ? null : { ...k, pings: k.pings + 1, spentUsd: k.spentUsd + (cost ?? 0) }))
+  await update($, last, () => renewed, { lasts: 'transcript' })
+  await update($, keepWarm, k => (k === null ? null : { ...k, pings: k.pings + 1, spentUsd: k.spentUsd + (cost ?? 0) }), { lasts: 'transcript' })
   await refresh($)
   armWarning($, renewed, t)
 }
@@ -346,7 +364,7 @@ async function armKeepWarm($: EngineInterface, arg: string): Promise<string> {
   const maxUntil = t + maxPings * (TTL_MS['1h'] - PING_BEFORE_MS)
   const until = Math.min(parsed.until, maxUntil)
   const capped = until < parsed.until ? ` (capped: beyond ${hhmm(until)} renewals would cost more than one re-send)` : ''
-  await update($, keepWarm, () => ({ until, pings: 0, spentUsd: 0, budgetUsd: (resend ?? Infinity) * KEEPWARM_BUDGET_SHARE }))
+  await update($, keepWarm, () => ({ until, pings: 0, spentUsd: 0, budgetUsd: resend === null ? UNPRICED_BUDGET_USD : resend * KEEPWARM_BUDGET_SHARE }), { lasts: 'transcript' })
   armWarning($, w, t)
   await refresh($)
   const each = ping === null ? '' : `, about ${usd(ping)} per renewal, against ${usd(resend ?? 0)} for one re-send`
@@ -358,9 +376,14 @@ async function onWarning($: EngineInterface, windowAt: number, due: number) {
   const t = await $.clock.now()
   if (w === null || w.at !== windowAt || isBusy) return
   if (t - due > LATE_MS) {
-    const note = `No handoff was written: the computer was asleep when the cache was about to expire (the timer ran ${age(t - due)} late).`
-    await update($, skipNote, () => note)
+    const note = `No handoff was written: the computer was asleep or the app was closed when the cache was about to expire (the timer ran ${age(t - due)} late).`
+    await update($, skipNote, () => note, { lasts: 'transcript' })
     $.ui.log(`cache-countdown: ${note}`, { to: 'debug' })
+    // An armed keep-warm still renews if there is time; if not, onPing ends it.
+    if ((await read($, keepWarm)) !== null) {
+      const ping = pingAt(w)
+      warnTimer = $.clock.after(Math.max(0, ping - t), () => void onPing($, w.at, ping).catch(() => undefined))
+    }
     return
   }
   if (handedOffFor !== null) return // one handoff per absence
@@ -472,15 +495,15 @@ async function writeHandoff($: EngineInterface, w: CacheWindow) {
   ].join('\n')
   const doc = front + reply.text.trim() + '\n'
   await $.fs.write(path, doc)
-  await update($, handoffPath, () => path)
-  await update($, handoffTokens, () => Math.ceil(doc.length / CHARS_PER_TOKEN))
-  await update($, handoffAt, () => sentAt)
-  await update($, turnsSinceHandoff, () => 0)
-  await update($, skipNote, () => null)
+  await update($, handoffPath, () => path, { lasts: 'transcript' })
+  await update($, handoffTokens, () => Math.ceil(doc.length / CHARS_PER_TOKEN), { lasts: 'transcript' })
+  await update($, handoffAt, () => sentAt, { lasts: 'transcript' })
+  await update($, turnsSinceHandoff, () => 0, { lasts: 'transcript' })
+  await update($, skipNote, () => null, { lasts: 'transcript' })
 
   // A fork that read the cached prefix renews it for another lifetime.
   if (reply.renews) {
-    await update($, last, () => ({ ...w, at: sentAt }))
+    await update($, last, () => ({ ...w, at: sentAt }), { lasts: 'transcript' })
   }
   await refresh($)
 
@@ -534,7 +557,7 @@ async function measureSetup($: EngineInterface) {
   const isConversation = (r: { name: string }) => /^messages$/i.test(r.name)
   if (!rows.some(isConversation)) return
   const setup = rows.filter(r => r.kind === 'used' && !isConversation(r)).reduce((sum, r) => sum + r.tokens, 0)
-  if (setup > 0 && setup !== (await read($, setupTokens))) await update($, setupTokens, () => setup)
+  if (setup > 0 && setup !== (await read($, setupTokens))) await update($, setupTokens, () => setup, { lasts: 'transcript' })
 }
 
 // API-equivalent cost of the next message here versus in a fresh session,
@@ -687,7 +710,7 @@ async function continueInNewSession($: EngineInterface, prompt: string, w: Cache
   const saved = est === null ? 0 : est.hereNow - est.newNow
   await addToLedger($, l => ({ ...l, newSessions: l.newSessions + 1, switchSavedUsd: l.switchSavedUsd + saved }))
   // The work moved on: mark the title, and stop renewing a cache nobody returns to.
-  await update($, moved, () => true)
+  await update($, moved, () => true, { lasts: 'transcript' })
   await stopKeepWarm($, null)
 
   if (me.inWorktree) {
@@ -725,6 +748,7 @@ export const register: Register = (on, options) => {
       })
       .catch(() => undefined)
     $.clock.every(TICK_MS, () => void refresh($).catch(() => undefined))
+    await forgetStaleMark($)
     const w = await read($, last)
     if (w !== null) armWarning($, w, await $.clock.now())
     await refresh($)
@@ -762,7 +786,7 @@ export const register: Register = (on, options) => {
     // first prompt; later prompts quoting that line are not a continuation.
     const m = /Continues session \S+.*\(previous context (\d+) tokens\)/.exec(e.text)
     if (m?.[1] && (await read($, last)) === null && (await read($, continuedFromTokens)) === null) {
-      await update($, continuedFromTokens, () => Number(m[1]))
+      await update($, continuedFromTokens, () => Number(m[1]), { lasts: 'transcript' })
     }
 
     const isHuman = HUMAN_ORIGINS.has(e.origin.kind) && !e.isMeta && e.command === undefined
@@ -817,7 +841,7 @@ export const register: Register = (on, options) => {
           await addToLedger($, l => ({ ...l, resendsAvoided: l.resendsAvoided + 1, resendAvoidedUsd: l.resendAvoidedUsd + avoided }))
           $.ui.toast(`Welcome back: ${kw.pings} renewal${kw.pings === 1 ? '' : 's'} cost ${usd(kw.spentUsd)} and saved a ${usd(avoided + kw.spentUsd)} re-send.`)
         }
-        await update($, keepWarm, () => null)
+        await update($, keepWarm, () => null, { lasts: 'transcript' })
       }
       const [path, note, dismissed, isMoved] = await Promise.all([
         read($, handoffPath),
@@ -825,10 +849,10 @@ export const register: Register = (on, options) => {
         read($, dismissedAt),
         read($, moved),
       ])
-      if (path !== null) await update($, turnsSinceHandoff, n => (n ?? 0) + 1)
-      if (note !== null) await update($, skipNote, () => null)
-      if (dismissed !== null) await update($, dismissedAt, () => null)
-      if (isMoved) await update($, moved, () => false)
+      if (path !== null) await update($, turnsSinceHandoff, n => (n ?? 0) + 1, { lasts: 'transcript' })
+      if (note !== null) await update($, skipNote, () => null, { lasts: 'transcript' })
+      if (dismissed !== null) await update($, dismissedAt, () => null, { lasts: 'transcript' })
+      if (isMoved) await update($, moved, () => false, { lasts: 'transcript' })
       await refresh($)
     }
     return next(e)
@@ -887,8 +911,8 @@ export const register: Register = (on, options) => {
         OUTPUT_X * u.output_tokens
       if (usdBefore !== null && usdAfter !== null && usdAfter > usdBefore && weighted > 0) {
         const p = (usdAfter - usdBefore) / weighted
-        await update($, inputUsdPerToken, () => p)
-        await update($, cacheReadX, () => readXFor(u.model))
+        await update($, inputUsdPerToken, () => p, { lasts: 'transcript' })
+        await update($, cacheReadX, () => readXFor(u.model), { lasts: 'transcript' })
       }
       const from = await read($, continuedFromTokens)
       const price = await read($, inputUsdPerToken)
@@ -901,8 +925,8 @@ export const register: Register = (on, options) => {
         }))
       }
 
-      if (isSessionStart) await update($, startTokens, () => contextTokens)
-      await update($, last, () => w)
+      if (isSessionStart) await update($, startTokens, () => contextTokens, { lasts: 'transcript' })
+      await update($, last, () => w, { lasts: 'transcript' })
       armWarning($, w, sentAt)
       await refresh($)
     }
@@ -956,7 +980,7 @@ export const register: Register = (on, options) => {
         <Text color="warning">{message} </Text>
         {summaryButton}
         {warmButton}
-        <Button key="dismiss" label="Dismiss" onPress={() => update($, dismissedAt, () => w.at)} />
+        <Button key="dismiss" label="Dismiss" onPress={() => update($, dismissedAt, () => w.at, { lasts: 'transcript' })} />
       </Box>
     )
   })

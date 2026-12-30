@@ -3,7 +3,9 @@ import { expect, test } from 'claude-code/testing'
 const AT = 1_800_000_000_000
 const MIN = 60_000
 
-const setup = (on: any, minutesLater: number) => {
+const setup = (on: any, minutesLater: number, firesTimers = true) => {
+  const statuses: string[] = []
+  const timers: number[] = []
   const writes: { path: string; text: string }[] = []
   const titles: string[] = []
   let title = 'Reduce token usage'
@@ -24,9 +26,15 @@ const setup = (on: any, minutesLater: number) => {
   })
   on('ui.log', () => ({ value: undefined }))
   on('clock.now', () => ({ value: AT + minutesLater * MIN }))
-  on('clock.after', () => ({ value: {} })) // fires at once
+  on('clock.after', (_: unknown, e: any) => {
+    timers.push(e.ms)
+    return firesTimers ? { value: {} } : new Promise(() => {}) // at once, or never
+  })
   on('clock.every', () => new Promise(() => {})) // never ticks
-  on('ui.status', () => ({ value: undefined }))
+  on('ui.status', (_: unknown, e: any) => {
+    statuses.push(e.text)
+    return { value: undefined }
+  })
   on('ui.toast', () => ({ value: undefined }))
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   on('session.cwd', () => ({ value: '/repo' }))
@@ -77,7 +85,7 @@ const setup = (on: any, minutesLater: number) => {
     return { result: {} }
   })
 
-  return { writes, titles, state, models }
+  return { writes, titles, state, models, statuses, timers }
 }
 
 test('5 minutes before expiry it writes a handoff and marks the title', async ($, on) => {
@@ -111,4 +119,24 @@ test('once the cache is cold, /handoff has Sonnet write it from the transcript',
 
   expect(models).toEqual(['sonnet'])
   expect(writes.at(-1)?.text).toMatch(/# Cache mod \(Sonnet\)/)
+})
+
+test('after an app restart the kept countdown is shown and its window goes on', async ($, on) => {
+  const { state, titles, statuses, timers } = setup(on, 30, false)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await new Promise(r => setTimeout(r, 50))
+
+  expect(statuses.at(-1)).toBe('Prompt cache: 30m left')
+  expect(timers).toEqual([25 * MIN])
+  expect((state.last as any).at).toBe(AT)
+  expect(titles).toEqual([])
+})
+
+test('a title renamed while the app was closed is not overwritten with the old one', async ($, on) => {
+  const { state, titles } = setup(on, 70)
+  Object.assign(state, { titleMark: 'cold', titleOriginal: 'Old name' })
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await new Promise(r => setTimeout(r, 50))
+
+  expect(titles).toEqual(['❄️ Reduce token usage'])
 })
