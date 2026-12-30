@@ -32,13 +32,35 @@ export type KeepWarm = {
   /** Renewals sent in this window, and their cost. */
   pings: number
   spentUsd: number
-  /** Stop once renewals cost this much: about one full re-send. */
-  budgetUsd: number
+  /** Stop once renewals cost this much: about one full re-send. Null while the price is unknown: no limit. */
+  budgetUsd: number | null
 }
 
 /** What the sidebar title currently signals. */
 /** `moved`: the work continues in a new session started from this one's handoff. */
 export type TitleMark = 'warning' | 'handoff' | 'cold' | 'warm' | 'moved'
+
+/** What a session keeps in `$.store` under `session:<id>`, to survive an app restart. */
+export type SavedSession = {
+  /** When any of this last changed (epoch ms). A handoff counts, unlike in `last.at`. */
+  usedAt: number
+  last: CacheWindow
+  dismissedAt: number | null
+  moved: boolean
+  handoffPath: string | null
+  handoffAt: number | null
+  turnsSinceHandoff: number
+  skipNote: string | null
+  cacheReadX: number
+  continuedFromTokens: number | null
+  startTokens: number | null
+  setupTokens: number | null
+  handoffTokens: number | null
+  keepWarm: KeepWarm | null
+  titleOriginal: string | null
+  titleMark: TitleMark | null
+  inputUsdPerToken: number | null
+}
 
 declare module 'claude-code' {
   interface PluginState {
