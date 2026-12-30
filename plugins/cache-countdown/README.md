@@ -47,6 +47,8 @@ sessions need the desktop app.
 
 - A closed laptop lid stops keep-warm and the handoff timer; a timer that wakes too late skips
   the handoff rather than pay the re-send it exists to avoid, and says so in the band.
+- The countdown, handoff and keep-warm state survive an app restart: each session's copy is kept in
+  the plugin's store and dropped after 30 days without use.
 - Costs are estimates from list prices, per model.
 
 ## Develop

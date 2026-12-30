@@ -46,9 +46,9 @@ const setup = (on: any, o: Opts) => {
   on('ui.notify', () => ({ value: { isSent: true, channel: 'client' } }))
   on('session.surfaces', () => ({ value: ['desktop'] }))
   on('session.usage', () => ({ value: { startedAt: AT, context: {}, rateLimits: [], cost: { usd } } }))
-  on('store.get', () => ({ value: ledger }))
+  on('store.get', (_: unknown, e: any) => ({ value: e.key === 'ledger' ? ledger : undefined }))
   on('store.set', (_: unknown, e: any) => {
-    ledger = e.value
+    if (e.key === 'ledger') ledger = e.value
     return { value: undefined }
   })
   on('tool.call', (_: unknown, e: any) => {
@@ -111,7 +111,7 @@ test('a timer that fires after expiry (lid closed) sends nothing and stops', asy
   await settle()
   expect(s.forks.length).toBe(0)
   expect(s.state.keepWarm ?? null).toBeNull()
-  expect(String(s.state.skipNote)).toMatch(/computer was asleep or the app was closed/)
+  expect(String(s.state.skipNote)).toMatch(/computer was asleep or Claude was closed/)
 })
 
 test('renewals stop once they cost about one full re-send', async ($, on) => {
@@ -162,5 +162,5 @@ test('keep-warm without a handoff ends when the app reopens after expiry', async
   await settle()
   expect(s.forks.length).toBe(0)
   expect(s.state.keepWarm ?? null).toBeNull()
-  expect(String(s.state.skipNote)).toMatch(/app was closed/)
+  expect(String(s.state.skipNote)).toMatch(/Claude was closed/)
 })
