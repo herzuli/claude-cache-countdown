@@ -7,6 +7,8 @@ type Opts = {
   minutesLater: number
   ttl?: '1h' | '5m'
   state?: Record<string, unknown>
+  /** How many timers fire (at once); later ones never do. */
+  fires?: number
   fork?: { read: number; wrote: number } | 'fail'
 }
 
@@ -35,8 +37,8 @@ const setup = (on: any, o: Opts) => {
     return { value: { isSet: true, version: v + 1 } }
   })
   on('clock.now', () => ({ value: AT + o.minutesLater * MIN }))
-  // The first timer fires at once; later ones never, so a renewal does not loop.
-  on('clock.after', () => (timers++ === 0 ? { value: {} } : new Promise(() => {})))
+  // By default the first timer fires at once; later ones never, so a renewal does not loop.
+  on('clock.after', () => (timers++ < (o.fires ?? 1) ? { value: {} } : new Promise(() => {})))
   on('clock.every', () => new Promise(() => {}))
   on('ui.status', () => ({ value: undefined }))
   on('ui.toast', () => ({ value: undefined }))
@@ -109,7 +111,7 @@ test('a timer that fires after expiry (lid closed) sends nothing and stops', asy
   await settle()
   expect(s.forks.length).toBe(0)
   expect(s.state.keepWarm ?? null).toBeNull()
-  expect(String(s.state.skipNote)).toMatch(/computer was asleep/)
+  expect(String(s.state.skipNote)).toMatch(/computer was asleep or the app was closed/)
 })
 
 test('renewals stop once they cost about one full re-send', async ($, on) => {
@@ -148,4 +150,17 @@ test('the title follows state: keep-warm outranks the handoff mark, and stopping
   expect(s.state.titleMark).toBe('warm')
   await run($, 'off')
   expect(s.state.titleMark).toBe('handoff')
+})
+
+test('keep-warm without a handoff ends when the app reopens after expiry', async ($, on) => {
+  const s = setup(on, {
+    minutesLater: 90,
+    fires: 2, // the late warning, then the renewal it hands over to
+    state: { handoffPath: null, keepWarm: { until: AT + 600 * MIN, pings: 0, spentUsd: 0, budgetUsd: 2.5 } },
+  })
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await settle()
+  expect(s.forks.length).toBe(0)
+  expect(s.state.keepWarm ?? null).toBeNull()
+  expect(String(s.state.skipNote)).toMatch(/app was closed/)
 })
